@@ -12,10 +12,58 @@ try:
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import inch
     from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
 
     REPORTLAB_AVAILABLE = True
 except ImportError:
     REPORTLAB_AVAILABLE = False
+
+import os
+
+# --------------------------------------------------------------------------
+# Hindi / Devanagari font support for the PDF export.
+#
+# Helvetica (reportlab's built-in font) has no Devanagari glyphs, so Hindi
+# text was rendering as boxes. Fix: register a Unicode font that covers
+# Devanagari (Noto Sans Devanagari) and use it ONLY when the content
+# actually contains Devanagari script — English-only reports keep using
+# Helvetica exactly as before, so nothing changes there.
+#
+# Put these two files in a "fonts" folder next to this script:
+#   fonts/NotoSansDevanagari-Regular.ttf
+#   fonts/NotoSansDevanagari-Bold.ttf
+# --------------------------------------------------------------------------
+DEVANAGARI_FONT_NAME = "NotoDevanagari"
+DEVANAGARI_BOLD_FONT_NAME = "NotoDevanagari-Bold"
+DEVANAGARI_FONTS_REGISTERED = False
+
+if REPORTLAB_AVAILABLE:
+    _FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+    _REGULAR_PATH = os.path.join(_FONT_DIR, "NotoSansDevanagari-Regular.ttf")
+    _BOLD_PATH = os.path.join(_FONT_DIR, "NotoSansDevanagari-Bold.ttf")
+
+    if os.path.exists(_REGULAR_PATH) and os.path.exists(_BOLD_PATH):
+        try:
+            pdfmetrics.registerFont(TTFont(DEVANAGARI_FONT_NAME, _REGULAR_PATH))
+            pdfmetrics.registerFont(TTFont(DEVANAGARI_BOLD_FONT_NAME, _BOLD_PATH))
+            pdfmetrics.registerFontFamily(
+                DEVANAGARI_FONT_NAME,
+                normal=DEVANAGARI_FONT_NAME,
+                bold=DEVANAGARI_BOLD_FONT_NAME,
+                italic=DEVANAGARI_FONT_NAME,       # Devanagari has no italic form
+                boldItalic=DEVANAGARI_BOLD_FONT_NAME,
+            )
+            DEVANAGARI_FONTS_REGISTERED = True
+        except Exception:
+            DEVANAGARI_FONTS_REGISTERED = False
+
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+
+
+def _contains_devanagari(*texts) -> bool:
+    """True if any of the given strings contain Devanagari (Hindi) characters."""
+    return any(_DEVANAGARI_RE.search(t or "") for t in texts)
 
 st.set_page_config(page_title="ThinkAI", page_icon="⚡", layout="wide")
 
@@ -243,6 +291,13 @@ def _markdown_to_flowables(md_text: str, h1, h2, h3, body, bullet):
 
 def build_report_pdf(topic: str, report_md: str, feedback_md: str) -> bytes:
     """Render the report (+ critic feedback) into a styled PDF, returned as bytes."""
+    use_devanagari = DEVANAGARI_FONTS_REGISTERED and _contains_devanagari(topic, report_md, feedback_md)
+    font_normal = DEVANAGARI_FONT_NAME if use_devanagari else "Helvetica"
+    font_bold = DEVANAGARI_BOLD_FONT_NAME if use_devanagari else "Helvetica-Bold"
+    # Devanagari matras (vowel signs) sit above/below the baseline, so give
+    # Hindi text a bit more line height than English needs.
+    leading_factor = 1.5 if use_devanagari else 1.3
+
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
@@ -256,23 +311,24 @@ def build_report_pdf(topic: str, report_md: str, feedback_md: str) -> bytes:
     base = getSampleStyleSheet()
     title_style = ParagraphStyle(
         "TAITitle", parent=base["Title"], textColor=colors.HexColor("#1d4ed8"),
-        fontSize=22, spaceAfter=4,
+        fontSize=22, spaceAfter=4, fontName=font_bold, leading=22 * leading_factor,
     )
     subtitle_style = ParagraphStyle(
         "TAISubtitle", parent=base["Normal"], textColor=colors.HexColor("#64748b"),
-        fontSize=11, spaceAfter=18,
+        fontSize=11, spaceAfter=18, fontName=font_normal, leading=11 * leading_factor,
     )
     h1 = ParagraphStyle("TAIH1", parent=base["Heading1"], textColor=colors.HexColor("#0f172a"),
-                         fontSize=15, spaceBefore=14, spaceAfter=8)
+                         fontSize=15, spaceBefore=14, spaceAfter=8, fontName=font_bold, leading=15 * leading_factor)
     h2 = ParagraphStyle("TAIH2", parent=base["Heading2"], textColor=colors.HexColor("#1e293b"),
-                         fontSize=13, spaceBefore=12, spaceAfter=6)
+                         fontSize=13, spaceBefore=12, spaceAfter=6, fontName=font_bold, leading=13 * leading_factor)
     h3 = ParagraphStyle("TAIH3", parent=base["Heading3"], textColor=colors.HexColor("#334155"),
-                         fontSize=11.5, spaceBefore=10, spaceAfter=4)
-    body = ParagraphStyle("TAIBody", parent=base["Normal"], fontSize=10.5, leading=15, spaceAfter=8)
+                         fontSize=11.5, spaceBefore=10, spaceAfter=4, fontName=font_bold, leading=11.5 * leading_factor)
+    body = ParagraphStyle("TAIBody", parent=base["Normal"], fontSize=10.5, spaceAfter=8,
+                           fontName=font_normal, leading=10.5 * leading_factor)
     bullet = ParagraphStyle("TAIBullet", parent=body, leftIndent=14, spaceAfter=4)
     section_label = ParagraphStyle(
         "TAISection", parent=base["Normal"], textColor=colors.HexColor("#2563eb"),
-        fontSize=10, spaceBefore=16, spaceAfter=6, fontName="Helvetica-Bold",
+        fontSize=10, spaceBefore=16, spaceAfter=6, fontName=font_bold, leading=10 * leading_factor,
     )
 
     story = [
@@ -479,6 +535,16 @@ if result is not None:
     # Download PDF
     # ----------------------------
     if REPORTLAB_AVAILABLE:
+
+        if not DEVANAGARI_FONTS_REGISTERED and _contains_devanagari(
+            st.session_state.last_topic, result["report"], result["feedback"]
+        ):
+            st.warning(
+                "This report contains Hindi (Devanagari) text, but the Devanagari font files "
+                "were not found, so the PDF will show boxes instead of Hindi letters. "
+                "Add `fonts/NotoSansDevanagari-Regular.ttf` and `fonts/NotoSansDevanagari-Bold.ttf` "
+                "next to app.py to fix this."
+            )
 
         pdf_bytes = build_report_pdf(
             topic=st.session_state.last_topic,
