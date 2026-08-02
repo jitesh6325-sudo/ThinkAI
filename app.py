@@ -2,8 +2,6 @@ import io
 import re
 import traceback
 from io import BytesIO
-from reportlab.platypus import SimpleDocTemplate, Paragraph
-from reportlab.lib.styles import getSampleStyleSheet
 import streamlit as st
 
 from agents import build_reader_agent, build_search_agent, writer_chain, critic_chain
