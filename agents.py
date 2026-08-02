@@ -4,11 +4,15 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from tools import web_search , scrape_url 
 from dotenv import load_dotenv
+import os
 
 load_dotenv()
 
 #model setup
-llm = ChatMistralAI(model = "mistral-small-2603", temperature=0)
+llm = ChatMistralAI(model = "mistral-small-2603",
+                    temperature=0,
+                    api_key=os.getenv("MISTRAL_API_KEY")
+                    )
 
 #1st agent 
 def build_search_agent():
