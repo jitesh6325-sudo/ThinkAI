@@ -1,11 +1,9 @@
 import io
-import json
-import os
 import re
 import traceback
-import uuid
-from datetime import datetime
-
+from io import BytesIO
+from reportlab.platypus import SimpleDocTemplate, Paragraph
+from reportlab.lib.styles import getSampleStyleSheet
 import streamlit as st
 
 from agents import build_reader_agent, build_search_agent, writer_chain, critic_chain
@@ -197,26 +195,6 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 # Persistent history — saved as JSON next to this script, so past research
 # survives app restarts (not just the current browser session).
 # --------------------------------------------------------------------------
-HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "thinkai_history.json")
-
-
-def load_history() -> list:
-    if not os.path.exists(HISTORY_FILE):
-        return []
-    try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return []
-
-
-def save_history(history: list) -> None:
-    try:
-        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(history, f, ensure_ascii=False, indent=2)
-    except OSError as e:
-        st.sidebar.warning(f"Couldn't save history to disk: {e}")
-
 
 def extract_text(result) -> str:
     """writer_chain / critic_chain may return a plain string or a message-like
@@ -374,64 +352,7 @@ def run_pipeline_with_ui(topic: str) -> dict:
 
 # ----------------------------- UI -----------------------------
 
-if "history" not in st.session_state:
-    st.session_state.history = load_history()
-if "active_entry" not in st.session_state:
-    st.session_state.active_entry = None
 
-# Applied *before* the text_input widget below is instantiated, so it's safe
-# to reset the search box's value here (Streamlit forbids doing so after).
-if st.session_state.get("_pending_clear"):
-    st.session_state["topic_input"] = ""
-    st.session_state["_pending_clear"] = False
-
-with st.sidebar:
-    st.markdown("#### ⚡ ThinkAI")
-    st.caption("Search → Read → Write → Critique")
-
-    if st.button("＋ New Research", use_container_width=True):
-        st.session_state.active_entry = None
-        st.session_state["_pending_clear"] = True
-        st.rerun()
-
-    st.divider()
-    st.markdown("#### History")
-
-    if not st.session_state.history:
-        st.caption("No research yet — your past topics will show up here.")
-    else:
-        for entry in reversed(st.session_state.history):
-            label = entry["topic"] if len(entry["topic"]) <= 30 else entry["topic"][:27] + "…"
-            is_active = (
-                st.session_state.active_entry is not None
-                and st.session_state.active_entry["id"] == entry["id"]
-            )
-            row_col, del_col = st.columns([5, 1])
-            with row_col:
-                if st.button(
-                    ("📄 " if is_active else "") + label,
-                    key=f"hist_{entry['id']}",
-                    use_container_width=True,
-                ):
-                    st.session_state.active_entry = entry
-                    st.rerun()
-                st.caption(entry["timestamp"])
-            with del_col:
-                if st.button("✕", key=f"del_{entry['id']}", help="Delete this entry"):
-                    st.session_state.history = [
-                        e for e in st.session_state.history if e["id"] != entry["id"]
-                    ]
-                    save_history(st.session_state.history)
-                    if is_active:
-                        st.session_state.active_entry = None
-                    st.rerun()
-
-        st.divider()
-        if st.button("🗑️ Clear all history", use_container_width=True):
-            st.session_state.history = []
-            save_history(st.session_state.history)
-            st.session_state.active_entry = None
-            st.rerun()
 
 # --- Hero ---
 st.markdown(
@@ -488,7 +409,7 @@ with button_col:
     run_clicked = st.button("🚀 Research", disabled=not topic.strip())
 
 # --- Welcome box (shown until a report is active) ---
-if not st.session_state.active_entry:
+if "last_result" not in st.session_state:
     st.markdown(
         """
         <div class="welcome-box">
@@ -510,62 +431,69 @@ if not st.session_state.active_entry:
 if run_clicked and topic.strip():
     try:
         result = run_pipeline_with_ui(topic.strip())
-        entry = {
-            "id": str(uuid.uuid4()),
-            "topic": topic.strip(),
-            "timestamp": datetime.now().strftime("%b %d, %I:%M %p"),
-            "report": result["report"],
-            "feedback": result["feedback"],
-            "search_results": result["search_results"],
-            "scraped_content": result["scraped_content"],
-        }
-        st.session_state.history.append(entry)
-        save_history(st.session_state.history)
-        st.session_state.active_entry = entry
-        st.session_state["_pending_clear"] = True
-        st.rerun()
+        st.session_state.last_result = result
+        st.session_state.last_topic = topic.strip()
+
     except Exception as e:
         st.error(f"Something went wrong while running the pipeline: {e}")
         with st.expander("Full traceback"):
             st.code(traceback.format_exc())
+    
 
-if st.session_state.active_entry:
-    entry = st.session_state.active_entry
+if "last_result" not in st.session_state:
+    st.session_state.last_result = None
+
+if "last_topic" not in st.session_state:
+    st.session_state.last_topic = ""
+
+# Always get the result
+result = st.session_state.get("last_result")
+
+if result is not None:
+
     st.divider()
-    st.caption(f"🕒 {entry['timestamp']}")
 
     st.subheader("📄 Final Report")
-    st.markdown(entry["report"])
+    st.markdown(result["report"])
 
     st.subheader("🧐 Critic Feedback")
-    st.info(entry["feedback"])
+    st.info(result["feedback"])
 
-    with st.expander("Raw intermediate data (search results & scraped content)"):
+    with st.expander("Raw intermediate data"):
         st.write("**Search Results**")
-        st.write(entry["search_results"])
-        st.write("**Scraped Content**")
-        st.write(entry["scraped_content"])
+        st.write(result["search_results"])
 
-    dl_col1, dl_col2 = st.columns(2)
-    with dl_col1:
-        st.download_button(
-            "⬇️ Download report as Markdown",
-            data=entry["report"],
-            file_name=f"{entry['topic'].replace(' ', '_')}_report.md",
-            mime="text/markdown",
+        st.write("**Scraped Content**")
+        st.write(result["scraped_content"])
+
+    # ----------------------------
+    # Download Markdown
+    # ----------------------------
+    st.download_button(
+        label="⬇️ Download Markdown",
+        data=result["report"],
+        file_name=f"{st.session_state.last_topic}.md",
+        mime="text/markdown",
+        use_container_width=True,
+    )
+
+    # ----------------------------
+    # Download PDF
+    # ----------------------------
+    if REPORTLAB_AVAILABLE:
+
+        pdf_bytes = build_report_pdf(
+            topic=st.session_state.last_topic,
+            report_md=result["report"],
+            feedback_md=result["feedback"],
         )
-    with dl_col2:
-        if REPORTLAB_AVAILABLE:
-            pdf_bytes = build_report_pdf(
-                topic=entry["topic"],
-                report_md=entry["report"],
-                feedback_md=entry["feedback"],
-            )
-            st.download_button(
-                "⬇️ Download report as PDF",
-                data=pdf_bytes,
-                file_name=f"{entry['topic'].replace(' ', '_')}_report.pdf",
-                mime="application/pdf",
-            )
-        else:
-            st.caption("PDF export needs the `reportlab` package — run `pip install reportlab`.")
+
+        st.download_button(
+            label="📄 Download PDF",
+            data=pdf_bytes,
+            file_name=f"{st.session_state.last_topic.replace(' ', '_')}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+        )
+    else:
+        st.warning("ReportLab is not installed. Run: pip install reportlab")
